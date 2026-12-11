@@ -134,7 +134,11 @@ export async function fetchPlaceRequests(baseUrl: string): Promise<PlaceRequest[
   if (!res.ok) {
     throw new HttpError(res.status);
   }
-  return res.json();
+  const requests: PlaceRequest[] = await res.json();
+  return requests.map(request => ({
+    ...request,
+    requesterUsername: request.requesterUsername?.trim() || request.requester?.username?.trim() || undefined,
+  }));
 }
 
 export async function validatePlaceRequest(baseUrl: string, id: number, approve: boolean): Promise<void> {

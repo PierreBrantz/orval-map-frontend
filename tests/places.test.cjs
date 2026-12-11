@@ -34,6 +34,19 @@ function setup(pages, cached) {
   return { ...exports, requests, writes };
 }
 
+test('visit distance refusal preserves the translated backend explanation', async () => {
+  const { getErrorMessage, translate, languages } = require('./helpers/errors.cjs');
+  const message = "Vous n'êtes pas assez proche du lieu pour le marquer comme visité.";
+  const api = setup([{ status: 400, error: message }]);
+  await assert.rejects(api.visitPlace('', 42, { lat: 50, lng: 4 }), error => {
+    for (const { code } of languages) {
+      assert.equal(getErrorMessage(code, error, 'Erreur'), translate(code, message));
+    }
+    assert.equal(getErrorMessage('fr', error, 'Erreur'), message);
+    return true;
+  });
+});
+
 test('loads all pages, deduplicates IDs and caches only the complete list', async () => {
   const first = Array.from({ length: 20 }, (_, id) => ({ id }));
   const client = setup([{ content: first, totalPages: 2 }, { content: [{ id: 19 }, { id: 20 }], last: true }]);
@@ -77,6 +90,17 @@ test('moderation conflicts are distinguished from generic server failures', asyn
   await assert.rejects(conflict.validatePlaceRequest('', 12, false), { message: 'Cette suggestion a déjà été traitée.' });
   const failure = setup([{ status: 500 }]);
   await assert.rejects(failure.validatePlaceRequest('', 12, true), error => error.status === 500);
+});
+
+test('pending requests read the author from nested backend data or a flat DTO', async () => {
+  const client = setup([[
+    { id: 1, requester: { username: ' Alice ' } },
+    { id: 2, requesterUsername: 'Bob' },
+    { id: 3, requesterUsername: ' ', requester: { username: 'Charlie' } },
+    { id: 4, requester: null },
+  ]]);
+  const requests = await client.fetchPlaceRequests('');
+  assert.deepEqual(requests.map(request => request.requesterUsername), ['Alice', 'Bob', 'Charlie', undefined]);
 });
 
 test('approval and rejection use separate POST endpoints', async () => {

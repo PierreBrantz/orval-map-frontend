@@ -29,7 +29,10 @@ import { fetchPlaces, updatePlace, uploadPlaceImage, uploadRequestImage, suggest
 import { useAuth } from "../context/AuthContext";
 import { Place, PlaceRequest } from "../types/Place";
 import Map from "../components/Map"; // Importation du composant abstrait
-import type { Region } from "react-native-maps";
+import { PriceReportModal, PriceReportQueue } from '../components/PriceReporting';
+import { priceDate } from '../api/priceReports';
+import PhotoSharePreview from '../components/PhotoSharePreview';
+import type { LatLng, Region } from "react-native-maps";
 
 
 export default function MapScreen() {
@@ -40,7 +43,15 @@ export default function MapScreen() {
   const [selectedPlace, setSelectedPlace] = useState<Place | null>(null);
 
   const [isModalVisible, setIsModalVisible] = useState(false);
+  const [pickingLocation, setPickingLocation] = useState(false);
+  const [pickedCoordinate, setPickedCoordinate] = useState<LatLng | null>(null);
+  const [suggestionFromMap, setSuggestionFromMap] = useState(false);
+  const [locatingSuggestion, setLocatingSuggestion] = useState(false);
+  const locatingSuggestionRef = useRef(false);
+  const [isAboutVisible, setIsAboutVisible] = useState(false);
   const [isAdminPanelVisible, setIsAdminPanelVisible] = useState(false);
+  const [reportingPlace, setReportingPlace] = useState<Place | null>(null);
+  const [adminTab, setAdminTab] = useState<'places' | 'prices'>('places');
   const [pendingRequests, setPendingRequests] = useState<PlaceRequest[]>([]);
   const [isProcessingRequest, setIsProcessingRequest] = useState(false);
   const processingRequest = useRef(false);
@@ -143,12 +154,14 @@ export default function MapScreen() {
   };
 
   useEffect(() => {
+    slideAnim.stopAnimation();
     if (selectedPlace) {
       Animated.spring(slideAnim, { toValue: 0, useNativeDriver: Platform.OS !== 'web' }).start();
     } else {
       Animated.timing(slideAnim, { toValue: 300, duration: 200, useNativeDriver: Platform.OS !== 'web' }).start();
     }
-  }, [selectedPlace]);
+    return () => slideAnim.stopAnimation();
+  }, [selectedPlace, slideAnim]);
 
   const handleNavigation = (place: Place) => {
     const url = Platform.select({
@@ -187,12 +200,33 @@ export default function MapScreen() {
       return;
     }
 
-    Alert.alert(t("Géolocalisation"), t("Nous allons récupérer votre position actuelle pour plus de précision."));
+    Alert.alert(t('Suggérer un lieu'), t('Êtes-vous sur place ?'), [
+      { text: t('Annuler'), style: 'cancel' },
+      { text: t('Sélectionner sur la carte'), onPress: () => {
+        Keyboard.dismiss();
+        setSelectedPlace(null);
+        setPickedCoordinate(null);
+        setPickingLocation(true);
+      } },
+      { text: t('Je suis sur place'), onPress: suggestAtCurrentLocation },
+    ]);
+  };
+
+  const suggestAtCurrentLocation = async () => {
+    if (locatingSuggestionRef.current) return;
+    locatingSuggestionRef.current = true;
+    setLocatingSuggestion(true);
     try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert(t('Géolocalisation'), t('Autorisez la localisation ou sélectionnez le lieu sur la carte.'));
+        return;
+      }
       const location = await Location.getCurrentPositionAsync({
         accuracy: Location.Accuracy.Highest,
       });
 
+      setSuggestionFromMap(false);
       setEditingPlace({
         lat: location.coords.latitude,
         lng: location.coords.longitude,
@@ -202,21 +236,39 @@ export default function MapScreen() {
 
     } catch (error) {
       Alert.alert(t("Erreur de Géolocalisation"), t("Impossible de récupérer votre position. Veuillez vérifier que le GPS est activé."));
+    } finally {
+      locatingSuggestionRef.current = false;
+      setLocatingSuggestion(false);
     }
   };
 
-  const pickImage = async () => {
+  const pickImage = () => {
+    Alert.alert(t('Photo du lieu'), undefined, [
+      { text: t('Prendre une photo'), onPress: () => selectImage('camera') },
+      { text: t('Choisir dans la galerie'), onPress: () => selectImage('library') },
+      { text: t('Annuler'), style: 'cancel' },
+    ]);
+  };
+
+  const selectImage = async (source: 'camera' | 'library') => {
     try {
-      const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (status !== 'granted') return Alert.alert(t("Photo du lieu"), t('Autorisez l’accès aux photos dans les paramètres de votre appareil, puis réessayez.'));
-      let result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      const { status } = source === 'camera'
+        ? await ImagePicker.requestCameraPermissionsAsync()
+        : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== 'granted') return Alert.alert(t('Photo du lieu'), source === 'camera'
+        ? t('Autorisez l’accès à l’appareil photo dans les paramètres de votre appareil, puis réessayez.')
+        : t('Autorisez l’accès aux photos dans les paramètres de votre appareil, puis réessayez.'));
+      const launch = source === 'camera' ? ImagePicker.launchCameraAsync : ImagePicker.launchImageLibraryAsync;
+      const result = await launch({
+        mediaTypes: ['images'],
         allowsEditing: false,
         quality: 0.7
       });
       if (!result.canceled) setPendingImageUri(result.assets[0].uri);
     } catch (error) {
-      Alert.alert(t('Photo du lieu'), errorMessage(error, 'Impossible d’ouvrir vos photos. Réessayez depuis le formulaire.'));
+      Alert.alert(t('Photo du lieu'), errorMessage(error, source === 'camera'
+        ? 'Impossible d’ouvrir l’appareil photo. Réessayez depuis le formulaire.'
+        : 'Impossible d’ouvrir vos photos. Réessayez depuis le formulaire.'));
     }
   };
 
@@ -266,11 +318,29 @@ export default function MapScreen() {
     }
   };
 
+  const refreshPrices = async () => {
+    await clearPlacesCache();
+    const updated = await fetchPlaces(API_BASE_URL, selectedFilterType);
+    setPlaces(updated);
+    setSelectedPlace(current => current ? updated.find(place => place.id === current.id) || null : null);
+  };
+
+  const openPriceReport = (place: Place) => {
+    if (isGuest) {
+      Alert.alert(t('Connexion requise'), t('Connectez-vous pour signaler un prix incorrect.'), [
+        { text: t('Plus tard'), style: 'cancel' }, { text: t('Se connecter'), onPress: showLogin },
+      ]);
+      return;
+    }
+    setReportingPlace(place);
+  };
+
   const openAdminPanel = async () => {
+    setAdminTab('places');
+    setIsAdminPanelVisible(true);
     try {
       const requests = await fetchPlaceRequests(API_BASE_URL);
       setPendingRequests(requests);
-      setIsAdminPanelVisible(true);
     } catch (e: any) {
       Alert.alert(t("Demandes en attente"), errorMessage(e, 'Impossible de charger les suggestions. Fermez cette fenêtre et réessayez.'));
     }
@@ -380,8 +450,17 @@ export default function MapScreen() {
         region={region}
         onRegionChangeComplete={setRegion}
         places={places}
-        onMapPress={() => { setSelectedPlace(null); Keyboard.dismiss(); }}
-        onMarkerPress={setSelectedPlace}
+        pickingLocation={pickingLocation}
+        pickedCoordinate={pickedCoordinate}
+        onMapPress={event => {
+          if (pickingLocation) setPickedCoordinate(event.nativeEvent.coordinate);
+          setSelectedPlace(null);
+          Keyboard.dismiss();
+        }}
+        onMarkerPress={place => {
+          if (pickingLocation) setPickedCoordinate({ latitude: place.lat, longitude: place.lng });
+          else setSelectedPlace(place);
+        }}
         isThisMyPlace={isThisMyPlace}
         isPlaceVisited={isPlaceVisited}
       />
@@ -400,6 +479,9 @@ export default function MapScreen() {
               {isSearching ? <ActivityIndicator size="small" color="#ff8c00" /> : <Ionicons name="search" size={20} color="#666" />}
             </TouchableOpacity>
           </View>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('À propos')} style={[styles.circleButton, styles.aboutButton]} onPress={() => setIsAboutVisible(true)}>
+            <Ionicons name="information-circle-outline" size={26} color="#333" />
+          </TouchableOpacity>
           <TouchableOpacity style={styles.circleButton} onPress={isGuest ? showLogin : logout}>
             <Ionicons name={isGuest ? "person-circle-outline" : "log-out-outline"} size={26} color="#333" />
           </TouchableOpacity>
@@ -421,28 +503,57 @@ export default function MapScreen() {
         </View>
       </SafeAreaView>
 
-      <View style={styles.sideButtons}>
+      {pickingLocation && <SafeAreaView edges={['bottom']} style={styles.locationPicker}>
+        <Text style={styles.placeRemarksTitle}>{t('Sélectionner sur la carte')}</Text>
+        <Text style={styles.placeRemarksText}>{t('Touchez la carte pour placer le repère. Touchez ailleurs pour le déplacer.')}</Text>
+        <TouchableOpacity accessibilityRole="button" disabled={!pickedCoordinate}
+          style={[styles.saveButton, { marginTop: 12, opacity: pickedCoordinate ? 1 : 0.5 }]}
+          onPress={() => {
+            if (!pickedCoordinate) return;
+            setEditingPlace({ lat: pickedCoordinate.latitude, lng: pickedCoordinate.longitude, placeType: 'BAR' });
+            setSuggestionFromMap(true);
+            setPickingLocation(false);
+            setPickedCoordinate(null);
+            setIsModalVisible(true);
+          }}>
+          <Text style={styles.saveButtonText}>{t('Confirmer cette position')}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity accessibilityRole="button" style={styles.cancelButton} onPress={() => {
+          setPickingLocation(false);
+          setPickedCoordinate(null);
+        }}><Text style={styles.cancelButtonText}>{t('Annuler')}</Text></TouchableOpacity>
+      </SafeAreaView>}
+
+      {!pickingLocation && <View style={styles.sideButtons}>
         {isAdmin && (
           <TouchableOpacity style={[styles.sideBtn, {backgroundColor: 'red'}]} onPress={openAdminPanel}>
             <MaterialIcons name="notifications-active" size={20} color="white" />
           </TouchableOpacity>
         )}
-        <TouchableOpacity style={styles.sideBtn} onPress={handleSuggestPress}>
+        <TouchableOpacity style={styles.sideBtn} onPress={handleSuggestPress} disabled={locatingSuggestion}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Ionicons name="add-circle" size={18} color="white" />
+            {locatingSuggestion ? <ActivityIndicator color="white" /> : <Ionicons name="add-circle" size={18} color="white" />}
             <Text style={{color: 'white', fontWeight: 'bold', marginLeft: 5}}>{t("Suggérer")}</Text>
           </View>
         </TouchableOpacity>
-      </View>
+      </View>}
 
-      <Animated.View style={[styles.panel, { transform: [{ translateY: slideAnim }] }]}>
+      <Animated.View pointerEvents={pickingLocation ? 'none' : 'auto'} style={[styles.panel, { transform: [{ translateY: slideAnim }] }]}>
         {selectedPlace && (
           <ScrollView key={selectedPlace.id} style={styles.panelScroll}>
             {selectedPlace.imageUrl && <Image source={{ uri: selectedPlace.imageUrl }} style={styles.placeImage} resizeMode="cover" />}
             <View style={styles.panelHeader}>
-              <View>
+              <View style={{ flex: 1, marginRight: 12 }}>
                 <Text style={styles.placeTitle}>{selectedPlace.name}</Text>
-                {selectedPlace.price != null && <Text style={styles.priceTag}>🍺 Orval: {new Intl.NumberFormat(language, { style: "currency", currency: "EUR" }).format(selectedPlace.price)}</Text>}
+                {selectedPlace.price != null && <View>
+                  <Text style={styles.priceTag}>🍺 Orval: {new Intl.NumberFormat(language, { style: "currency", currency: "EUR" }).format(selectedPlace.price)} — {t('Prix indicatif')}</Text>
+                  <Text style={styles.priceDate}>{priceDate(selectedPlace.priceUpdatedAt)
+                    ? t('Prix renseigné le {date}', { date: priceDate(selectedPlace.priceUpdatedAt)! })
+                    : t('Date du prix inconnue')}</Text>
+                  <TouchableOpacity accessibilityRole="button" style={{ paddingVertical: 10 }} onPress={() => openPriceReport(selectedPlace)}>
+                    <Text style={styles.reportPriceLink}>{t('Signaler un prix incorrect')}</Text>
+                  </TouchableOpacity>
+                </View>}
                 {selectedPlace.placeType && <Text style={styles.placeTypeTag}>{getPlaceTypeDisplayName(selectedPlace.placeType)}</Text>}
               </View>
               <TouchableOpacity onPress={() => setSelectedPlace(null)}><Ionicons name="close" size={24} color="#999" /></TouchableOpacity>
@@ -485,7 +596,23 @@ export default function MapScreen() {
         )}
       </Animated.View>
 
-      <Modal visible={isModalVisible} animationType="slide" transparent>
+      <PriceReportModal place={reportingPlace} onClose={() => setReportingPlace(null)} />
+
+      <Modal visible={isAboutVisible} animationType="fade" transparent onRequestClose={() => setIsAboutVisible(false)}>
+        <View style={styles.aboutOverlay}>
+          <View style={styles.aboutCard} accessibilityViewIsModal>
+            <ScrollView>
+              <Text accessibilityRole="header" style={styles.modalTitle}>{t('À propos')}</Text>
+              <Text style={styles.aboutText}>{t("OrvalMaps est une application indépendante. Elle n’est ni éditée par la Brasserie d’Orval, ni affiliée à celle-ci.")}</Text>
+              <TouchableOpacity accessibilityRole="button" style={styles.saveButton} onPress={() => setIsAboutVisible(false)}>
+                <Text style={styles.saveButtonText}>{t('Fermer')}</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={isModalVisible} animationType="slide" transparent onRequestClose={() => setIsModalVisible(false)}>
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={styles.modalOverlay}>
           <View style={styles.bottomSheet}>
             <TouchableOpacity style={styles.modalCloseButton} onPress={() => setIsModalVisible(false)}>
@@ -493,8 +620,12 @@ export default function MapScreen() {
             </TouchableOpacity>
             <ScrollView contentContainerStyle={styles.modalScrollViewContent}>
               <Text style={styles.modalTitle}>{editingPlace.id ? t("Modifier le lieu") : t("Suggérer un lieu")}</Text>
-              {!editingPlace.id && <Text style={styles.locationInfoText}>{t("Votre position actuelle sera automatiquement utilisée. Veuillez être dans le lieu.")}</Text>}
-              {(pendingImageUri || editingPlace.imageUrl) && <Image source={{ uri: pendingImageUri || editingPlace.imageUrl }} style={styles.previewImage} resizeMode="contain" />}
+              {!editingPlace.id && <Text style={styles.locationInfoText}>{suggestionFromMap
+                ? t('La position confirmée sur la carte sera utilisée pour cette suggestion.')
+                : t("Votre position actuelle sera automatiquement utilisée. Veuillez être dans le lieu.")}</Text>}
+              {(pendingImageUri || editingPlace.imageUrl) && <PhotoSharePreview
+                key={pendingImageUri || editingPlace.imageUrl}
+                uri={(pendingImageUri || editingPlace.imageUrl)!} name={editingPlace.name} />}
               {pendingImageUri && <View style={styles.photoConfirmation}>
                 <TouchableOpacity accessibilityRole="button" style={styles.saveButton} onPress={() => {
                   setEditingPlace(place => ({ ...place, imageUrl: pendingImageUri }));
@@ -541,13 +672,17 @@ export default function MapScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
-      <Modal visible={isAdminPanelVisible} animationType="fade">
+      <Modal visible={isAdminPanelVisible} animationType="fade" onRequestClose={() => setIsAdminPanelVisible(false)}>
         <SafeAreaView style={{flex: 1, backgroundColor: 'white'}}>
           <View style={{padding: 20, flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderBottomColor: '#eee'}}>
             <Text style={styles.modalTitle}>{t("Demandes en attente")}</Text>
             <TouchableOpacity onPress={() => setIsAdminPanelVisible(false)}><Ionicons name="close" size={28} color="#333" /></TouchableOpacity>
           </View>
-          <FlatList
+          <View style={{ flexDirection: 'row', padding: 10, gap: 10 }}>
+            <TouchableOpacity accessibilityRole="tab" accessibilityState={{ selected: adminTab === 'places' }} style={[styles.filterButton, adminTab === 'places' && styles.filterButtonActive]} onPress={() => setAdminTab('places')}><Text style={[styles.filterButtonText, adminTab === 'places' && styles.filterButtonTextActive]}>{t('Lieux suggérés')}</Text></TouchableOpacity>
+            <TouchableOpacity accessibilityRole="tab" accessibilityState={{ selected: adminTab === 'prices' }} style={[styles.filterButton, adminTab === 'prices' && styles.filterButtonActive]} onPress={() => setAdminTab('prices')}><Text style={[styles.filterButtonText, adminTab === 'prices' && styles.filterButtonTextActive]}>{t('Prix à vérifier')}</Text></TouchableOpacity>
+          </View>
+          {adminTab === 'prices' ? <PriceReportQueue onApproved={refreshPrices} /> : <FlatList
             data={pendingRequests}
             keyExtractor={item => String(item.id)}
             contentContainerStyle={{padding: 20}}
@@ -555,7 +690,7 @@ export default function MapScreen() {
               <View style={styles.requestCard}>
                 <Text style={{fontWeight: 'bold', fontSize: 18}}>{item.name}</Text>
                 <Text style={styles.requestAuthor}>
-                  {t('Suggéré par : {username}', { username: item.requesterUsername?.trim() || t('Utilisateur inconnu') })}
+                  {t('Suggéré par : {username}', { username: item.requesterUsername || t('Nom indisponible') })}
                 </Text>
                 <Text>📍 {item.city}</Text>
                 <Text>Lat: {item.lat?.toFixed(4)}, Lng: {item.lng?.toFixed(4)}</Text>
@@ -568,7 +703,7 @@ export default function MapScreen() {
               </View>
             )}
             ListEmptyComponent={<Text style={{textAlign: 'center', marginTop: 50, color: '#999'}}>{t("Aucune demande en attente.")}</Text>}
-          />
+          />}
         </SafeAreaView>
       </Modal>
     </View>
@@ -576,6 +711,7 @@ export default function MapScreen() {
 }
 
 const styles = StyleSheet.create({
+  locationPicker: { position: 'absolute', bottom: 0, left: 10, right: 10, padding: 16, backgroundColor: 'white', borderRadius: 16, elevation: 12, zIndex: 30 },
   loadError: { padding: 12, backgroundColor: '#fff4e5', borderRadius: 10, marginBottom: 8 },
   loadErrorText: { color: '#663c00', fontSize: 14, lineHeight: 21 },
   container: { flex: 1, backgroundColor: "#fff" },
@@ -586,6 +722,10 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, paddingHorizontal: 12, fontSize: 14 },
   iconButton: { padding: 8 },
   circleButton: { width: 40, height: 40, borderRadius: 20, backgroundColor: "white", justifyContent: "center", alignItems: "center", elevation: 3 },
+  aboutButton: { marginRight: 8 },
+  aboutOverlay: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: 'rgba(0,0,0,0.5)' },
+  aboutCard: { width: '100%', maxWidth: 420, maxHeight: '90%', padding: 24, borderRadius: 20, backgroundColor: 'white' },
+  aboutText: { fontSize: 16, lineHeight: 24, color: '#333', marginBottom: 24 },
   sideButtons: { position: 'absolute', right: 20, bottom: 100, zIndex: 10, alignItems: 'flex-end' },
   sideBtn: { backgroundColor: '#ff8c00', padding: 12, borderRadius: 25, marginBottom: 10, elevation: 5 },
   panel: { position: "absolute", bottom: 0, width: "100%", maxHeight: "80%", backgroundColor: "white", padding: 20, borderTopLeftRadius: 20, borderTopRightRadius: 20, elevation: 10, zIndex: 20 },
@@ -598,6 +738,8 @@ const styles = StyleSheet.create({
   panelHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 },
   placeImage: { width: "100%", height: 150, borderRadius: 10, marginBottom: 15 },
   placeTitle: { fontSize: 22, fontWeight: "bold" },
+  priceDate: { fontSize: 12, color: '#666', marginTop: 5 },
+  reportPriceLink: { fontSize: 13, color: '#994c00', textDecorationLine: 'underline' },
   priceTag: { color: '#ff8c00', fontWeight: 'bold', fontSize: 16 },
   placeTypeTag: { fontSize: 14, color: '#666', marginTop: 5 },
   placeCity: { fontSize: 14, color: "#999", marginBottom: 10 },

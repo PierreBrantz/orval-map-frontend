@@ -2,9 +2,11 @@
 import React, { createContext, useState, useContext, useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { jwtDecode } from 'jwt-decode';
-import { setUnauthorizedHandler } from '../api/api';
+import { setRefreshHandler, setUnauthorizedHandler } from '../api/api';
 import { fetchVisitedPlaces } from '../api/passport';
 import { API_BASE_URL } from '../config';
+
+import { getSessionGeneration, saveSession, clearSession, refreshSession, setSessionListener } from '../api/session';
 
 interface User {
   sub: string;
@@ -22,7 +24,7 @@ interface AuthContextType {
   isLoginVisible: boolean;
   isLoginRequired: boolean;
   visitedPlaceIds: Set<number>;
-  login: (token: string) => void;
+  login: (token: string, refreshToken?: string) => Promise<void>;
   logout: () => void;
   finishAccountDeletion: () => Promise<void>;
   navigationVersion: number;
@@ -47,7 +49,8 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   const sessionVersion = useRef(0);
 
   const finishAccountDeletion = async () => {
-    // These are the only persisted account-related keys. Keep the device's language preference.
+    await clearSession();
+    // Keep the device's language preference.
     await AsyncStorage.multiRemove(['jwtToken', 'orval_places_cache_v1', 'orval_places_cache_v2']);
     sessionVersion.current++;
     setUser(null);
@@ -58,7 +61,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   };
 
   const logout = async () => {
-    await AsyncStorage.removeItem('jwtToken');
+    await clearSession();
     sessionVersion.current++;
     setUser(null);
     setVisitedPlaceIds(new Set());
@@ -73,26 +76,40 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   useEffect(() => {
     // Configurer le gestionnaire pour les erreurs 401
     setUnauthorizedHandler(requireLogin);
+    setRefreshHandler(refreshSession, getSessionGeneration);
+    setSessionListener(token => setUser(jwtDecode<User>(token)));
 
+    let active = true;
+    const version = getSessionGeneration();
+    const current = () => active && version === getSessionGeneration();
     const loadUserFromStorage = async () => {
-      const token = await AsyncStorage.getItem('jwtToken');
-      if (token) {
-        try {
-          const decodedUser: User = jwtDecode(token);
-          // Vérifier si le token est expiré
-          if (decodedUser.exp * 1000 < Date.now()) {
-            await requireLogin();
-          } else {
-            setUser(decodedUser);
-            await fetchAndSetVisitedPlaces();
+      try {
+        const token = await AsyncStorage.getItem('jwtToken');
+        if (!token || !current()) return;
+        let decodedUser: User;
+        try { decodedUser = jwtDecode<User>(token); }
+        catch { if (current()) await requireLogin(); return; }
+        if (!decodedUser.exp || decodedUser.exp * 1000 <= Date.now()) {
+          let renewed: string | null;
+          try { renewed = await refreshSession(); }
+          catch {
+            // Offline/server errors preserve the session for a later retry.
+            if (current()) setUser(decodedUser);
+            return;
           }
-        } catch (e) {
-          await requireLogin();
+          if (!current()) return;
+          if (!renewed) { await requireLogin(); return; }
+          decodedUser = jwtDecode<User>(renewed);
         }
-      }
-      setIsLoading(false);
+        if (current()) {
+          setUser(decodedUser);
+          await fetchAndSetVisitedPlaces();
+        }
+      } finally { if (active) setIsLoading(false); }
     };
-    loadUserFromStorage();
+    void loadUserFromStorage().catch(() => {});
+    return () => { active = false; setSessionListener(null); };
+
   }, []);
 
   const fetchAndSetVisitedPlaces = async () => {
@@ -108,13 +125,22 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
     }
   };
 
-  const login = async (token: string) => {
-    const decodedUser: User = jwtDecode(token);
-    if (!decodedUser.exp || decodedUser.exp * 1000 <= Date.now()) {
-      throw new Error('Le jeton de connexion est invalide ou expiré.');
+  const login = async (token: string, refreshToken?: string) => {
+    let decodedUser: User;
+    try {
+      decodedUser = jwtDecode<User>(token);
+    } catch {
+      throw new Error('La réponse du serveur ne permet pas de vous connecter. Réessayez plus tard.');
+    }
+    if (!decodedUser || typeof decodedUser.exp !== 'number' || !Number.isFinite(decodedUser.exp)) {
+      throw new Error('La réponse du serveur ne permet pas de vous connecter. Réessayez plus tard.');
+    }
+    if (decodedUser.exp * 1000 <= Date.now()) {
+      throw new Error('La session reçue a déjà expiré. Vérifiez la date et l’heure automatiques de votre téléphone, puis réessayez.');
     }
 
-    await AsyncStorage.setItem('jwtToken', token);
+    await saveSession(token, refreshToken);
+    sessionVersion.current++;
     setUser(decodedUser);
     setIsLoginRequired(false);
     setIsLoginVisible(false);

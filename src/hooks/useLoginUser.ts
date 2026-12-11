@@ -21,10 +21,18 @@ export const useLoginUser = () => {
       throw new HttpError(response.status, [400, 401, 403].includes(response.status) ? "Identifiant ou mot de passe incorrect. Vérifiez vos informations et réessayez." : "");
     }
 
-    const data = await response.json();
-    if (!data.token) throw new Error("Token manquant dans la réponse");
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      throw new Error("La réponse du serveur ne permet pas de vous connecter. Réessayez plus tard.");
+    }
+    if (!data || typeof data.token !== 'string' || !data.token.trim()
+      || (data.refreshToken != null && typeof data.refreshToken !== 'string')) {
+      throw new Error("La réponse du serveur ne permet pas de vous connecter. Réessayez plus tard.");
+    }
 
-    await login(data.token);
+    await login(data.token, data.refreshToken);
     return data;
   };
 

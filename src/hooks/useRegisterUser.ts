@@ -37,7 +37,7 @@ export const useRegisterUser = () => {
 
       const data = await response.json();
       if (data.token) {
-        await login(data.token);
+        await login(data.token, data.refreshToken);
       }
       return data;
     } catch (e: any) {

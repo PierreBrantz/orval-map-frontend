@@ -2,7 +2,7 @@ import LanguageSelector from "../components/LanguageSelector";
 import { useLanguage } from "../context/LanguageContext";
 // src/screens/SettingsScreen.tsx
 import React, { useState, useRef, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Linking, Alert, Platform, ActivityIndicator, Modal, TextInput, KeyboardAvoidingView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Linking, Alert, Platform, ActivityIndicator, TextInput, KeyboardAvoidingView, Keyboard } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Application from 'expo-application';
@@ -18,6 +18,7 @@ export default function SettingsScreen() {
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const [password, setPassword] = useState('');
   const [accountDeleted, setAccountDeleted] = useState(false);
+  const [deletionError, setDeletionError] = useState<string | null>(null);
   const deletionInProgress = useRef(false);
 
   useEffect(() => {
@@ -30,16 +31,20 @@ export default function SettingsScreen() {
   const closePassword = () => {
     if (deletionInProgress.current || accountDeleted) return;
     setPassword('');
+    setDeletionError(null);
+    Keyboard.dismiss();
     setIsPasswordVisible(false);
   };
 
   const handleDeleteAccount = async () => {
     if (deletionInProgress.current) return;
     if (!accountDeleted && !password.trim()) {
-      Alert.alert(t('Erreur'), t('Veuillez saisir votre mot de passe.'));
+      setDeletionError(t('Veuillez saisir votre mot de passe.'));
       return;
     }
     deletionInProgress.current = true;
+    setDeletionError(null);
+    Keyboard.dismiss();
     setIsDeletingAccount(true);
     let deleted = accountDeleted;
     try {
@@ -51,10 +56,9 @@ export default function SettingsScreen() {
       }
       // If local cleanup fails, retry it without sending DELETE a second time.
       await finishAccountDeletion();
-      Alert.alert(t('Compte supprimé'), t('Votre compte a été supprimé avec succès.'));
     } catch (error) {
       setPassword('');
-      Alert.alert(t('Erreur'), deleted
+      setDeletionError(deleted
         ? t('Votre compte est supprimé. Réessayez pour terminer le nettoyage local.')
         : errorMessage(error, 'Impossible de supprimer le compte pour le moment.'));
     } finally {
@@ -105,6 +109,7 @@ export default function SettingsScreen() {
           onPress: () => {
             setPassword('');
             setAccountDeleted(false);
+            setDeletionError(null);
             setIsPasswordVisible(true);
           },
         },
@@ -114,7 +119,7 @@ export default function SettingsScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <ScrollView contentContainerStyle={styles.scrollContent}>
+      {!isPasswordVisible && <ScrollView contentContainerStyle={styles.scrollContent}>
         <Text style={styles.title}>{t("Paramètres")}</Text>
         <LanguageSelector />
 
@@ -173,13 +178,14 @@ export default function SettingsScreen() {
           <Text style={styles.infoText}>{t("Développé par Pierre Brantz")}</Text>
         </View>
 
-      </ScrollView>
-      <Modal visible={isPasswordVisible} transparent animationType="fade" onRequestClose={closePassword}>
+      </ScrollView>}
+      {isPasswordVisible && (
         <KeyboardAvoidingView style={styles.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView contentContainerStyle={styles.modalScroll} keyboardShouldPersistTaps="handled">
             <View style={styles.modalContent}>
               <Text style={styles.sectionTitle}>{t('Supprimer mon compte')}</Text>
               <Text style={styles.infoText}>{t('Votre compte et les données qui lui sont associées seront supprimés. Cette action est irréversible.')}</Text>
+              {deletionError && <Text accessibilityRole="alert" style={styles.deletionError}>{deletionError}</Text>}
               {!accountDeleted && <TextInput
                 style={styles.passwordInput}
                 placeholder={t('Mot de passe actuel')}
@@ -189,10 +195,12 @@ export default function SettingsScreen() {
                 autoCapitalize="none"
                 autoCorrect={false}
                 textContentType="password"
+                autoComplete="current-password"
+                returnKeyType="done"
                 value={password}
                 onChangeText={setPassword}
                 editable={!isDeletingAccount}
-                onSubmitEditing={handleDeleteAccount}
+                onSubmitEditing={Keyboard.dismiss}
               />}
               <TouchableOpacity style={styles.deleteButton} onPress={handleDeleteAccount} disabled={isDeletingAccount} accessibilityRole="button">
                 {isDeletingAccount ? <ActivityIndicator color="white" /> : <Text style={styles.deleteButtonText}>{accountDeleted ? t('Réessayer') : t('Supprimer définitivement le compte ?')}</Text>}
@@ -203,13 +211,14 @@ export default function SettingsScreen() {
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
-      </Modal>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)' },
+  modalOverlay: { flex: 1 },
+  deletionError: { color: '#c62828', fontSize: 14, lineHeight: 21, marginVertical: 12 },
   modalScroll: { flexGrow: 1, justifyContent: 'center', padding: 24 },
   modalContent: { backgroundColor: 'white', borderRadius: 12, padding: 24, width: '100%', maxWidth: 440, alignSelf: 'center' },
   passwordInput: { borderWidth: 1, borderColor: '#ccc', borderRadius: 8, padding: 12, marginVertical: 16, color: '#333', fontSize: 16 },

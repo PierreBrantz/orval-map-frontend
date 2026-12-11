@@ -6,7 +6,7 @@ module.exports = {
   expo: {
     name: "OrvalMaps",
     slug: "OrvalMaps",
-    version: "1.0.2",
+    version: "1.1.2",
     orientation: "portrait",
     icon: "./assets/icon.png",
     userInterfaceStyle: "light",
@@ -26,12 +26,14 @@ module.exports = {
       }
     },
     plugins: [
+      "expo-secure-store",
+      "./plugins/withAndroidOptimization",
       "expo-font",
       [
         "expo-image-picker",
         {
           photosPermission: "OrvalMaps accède à vos photos pour ajouter une image à un lieu.",
-          cameraPermission: false,
+          cameraPermission: "OrvalMaps utilise l’appareil photo pour photographier un lieu.",
           microphonePermission: false
         }
       ],

@@ -69,7 +69,7 @@ function AppContent() {
 
   useEffect(() => {
     const checkVersion = async () => {
-      if (Platform.OS !== 'android') return;
+      if (Platform.OS !== 'android' && Platform.OS !== 'ios') return;
       try {
         const result = await checkForUpdate();
 
@@ -79,13 +79,13 @@ function AppContent() {
             t("Une nouvelle version d'OrvalMaps est disponible."),
             [
               { text: t("Plus tard"), style: "cancel" },
-              { text: t("Mettre à jour"), onPress: () => result.playStoreUrl && Linking.openURL(result.playStoreUrl) },
+              { text: t("Mettre à jour"), onPress: () => result.storeUrl && Linking.openURL(result.storeUrl) },
             ]
           );
         }
 
         if (result.status === "REQUIRED_UPDATE") {
-          setRequiredUpdateUrl(result.playStoreUrl ?? '');
+          setRequiredUpdateUrl(result.storeUrl ?? '');
         }
       } catch (error) {
         console.error("Impossible de vérifier la version de l'application:", error);

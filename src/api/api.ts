@@ -3,6 +3,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_BASE_URL } from '../config';
 import { HttpError } from './errors';
 
+let renewSession: (() => Promise<string | null>) | null = null;
+let getGeneration = () => 0;
+export function setRefreshHandler(handler: () => Promise<string | null>, generation = () => 0) {
+  renewSession = handler;
+  getGeneration = generation;
+}
+
 let onUnauthorized: (() => void | Promise<void>) | null = null;
 
 export function setUnauthorizedHandler(handler: () => void | Promise<void>) {
@@ -10,9 +17,10 @@ export function setUnauthorizedHandler(handler: () => void | Promise<void>) {
 }
 
 export async function authenticatedFetch(endpoint: string, options: RequestInit = {}) {
+  const generation = getGeneration();
   const token = await AsyncStorage.getItem('jwtToken');
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+  let response = await fetch(`${API_BASE_URL}${endpoint}`, {
     ...options,
     headers: {
       ...options.headers,
@@ -21,6 +29,18 @@ export async function authenticatedFetch(endpoint: string, options: RequestInit 
     },
   });
 
+  if (generation !== getGeneration()) throw new Error('SESSION_CHANGED');
+  if (response.status === 401 && renewSession && token) {
+    const latest = await AsyncStorage.getItem('jwtToken');
+    if (!latest) throw new Error('SESSION_CHANGED');
+    const renewed = latest !== token ? latest : await renewSession();
+    if (generation !== getGeneration()) throw new Error('SESSION_CHANGED');
+    if (renewed) response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers: { ...options.headers, 'Content-Type': 'application/json', Authorization: `Bearer ${renewed}` },
+    });
+  }
+  if (generation !== getGeneration()) throw new Error('SESSION_CHANGED');
   if (response.status === 401) {
     if (onUnauthorized) {
       await onUnauthorized();
@@ -33,9 +53,10 @@ export async function authenticatedFetch(endpoint: string, options: RequestInit 
 }
 
 export async function authenticatedFetchMultipart(endpoint: string, options: RequestInit = {}) {
+  const generation = getGeneration();
   const token = await AsyncStorage.getItem('jwtToken');
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+  let response = await fetch(`${API_BASE_URL}${endpoint}`, {
     ...options,
     headers: {
       ...options.headers,
@@ -43,6 +64,18 @@ export async function authenticatedFetchMultipart(endpoint: string, options: Req
     },
   });
 
+  if (generation !== getGeneration()) throw new Error('SESSION_CHANGED');
+  if (response.status === 401 && renewSession && token) {
+    const latest = await AsyncStorage.getItem('jwtToken');
+    if (!latest) throw new Error('SESSION_CHANGED');
+    const renewed = latest !== token ? latest : await renewSession();
+    if (generation !== getGeneration()) throw new Error('SESSION_CHANGED');
+    if (renewed) response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers: { ...options.headers,  Authorization: `Bearer ${renewed}` },
+    });
+  }
+  if (generation !== getGeneration()) throw new Error('SESSION_CHANGED');
   if (response.status === 401) {
     if (onUnauthorized) {
       await onUnauthorized();

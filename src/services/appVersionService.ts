@@ -1,5 +1,6 @@
 // src/services/appVersionService.ts
 import * as Application from "expo-application";
+import { Platform } from 'react-native';
 import { API_BASE_URL } from "../config";
 
 interface AppVersionInfo {
@@ -54,22 +55,28 @@ export type UpdateStatus = "UP_TO_DATE" | "OPTIONAL_UPDATE" | "REQUIRED_UPDATE";
 
 export const checkForUpdate = async (): Promise<{
   status: UpdateStatus;
-  playStoreUrl?: string;
+  storeUrl?: string;
 }> => {
+  if (Platform.OS !== 'android' && Platform.OS !== 'ios') return { status: 'UP_TO_DATE' };
+  if (!Application.nativeApplicationVersion) return { status: 'UP_TO_DATE' };
   const currentVersion = getCurrentAppVersion();
   const versionInfo = await fetchAppVersionInfo();
+  // The current endpoint supplies a shared version policy for both mobile apps.
+  const storeUrl = Platform.OS === 'ios'
+    ? 'https://apps.apple.com/app/id6775505635'
+    : versionInfo.playStoreUrl;
 
   if (compareVersions(currentVersion, versionInfo.minimumVersion) < 0) {
     return {
       status: "REQUIRED_UPDATE",
-      playStoreUrl: versionInfo.playStoreUrl,
+      storeUrl,
     };
   }
 
   if (compareVersions(currentVersion, versionInfo.latestVersion) < 0) {
     return {
       status: "OPTIONAL_UPDATE",
-      playStoreUrl: versionInfo.playStoreUrl,
+      storeUrl,
     };
   }
 

@@ -28,6 +28,7 @@ function render(suggestions) {
     '../context/LanguageContext': { useLanguage: () => ({ t: x => x, translateText: x => x }) },
     '../context/AuthContext': { useAuth: () => ({ isGuest: false, user: { sub: 'user-1' }, passportRevision: 3 }) },
     '../config': {}, '../api/passport': {},
+    '../api/contributionBadges': { contributionBadges: [] },
   };
   const exports = {};
   new Function('require', 'exports', code)(name => dependencies[name], exports);

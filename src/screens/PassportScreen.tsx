@@ -7,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL } from '../config';
 import { fetchPassportData, fetchVisitedPlaces, PassportData, VisitedPlacesData } from '../api/passport';
 import { Ionicons } from '@expo/vector-icons';
+import { contributionBadges } from '../api/contributionBadges';
 
 
 
@@ -22,6 +23,9 @@ export default function PassportScreen() {
     { title: t("Badges de Contribution"), description: t("Basés sur le nombre de vos suggestions de lieux qui ont été validées.") },
     { name: t("Éclaireur"), condition: t("1 suggestion validée") },
     { name: t("Cartographe"), condition: t("5 suggestions validées") },
+    ...contributionBadges.map(badge => ({ name: t(badge.name), condition: t('{count} suggestions validées', { count: badge.target }) })),
+    { name: t('Le Centième'), condition: t('Badge unique attribué à la personne qui ajoute le 100e lieu à la carte, après validation.') },
+    { name: t('Le Centième'), condition: t('Badge unique attribué à la personne qui ajoute le 100e lieu à la carte, après validation.') },
   ];
   const { isGuest, showLogin, user, passportRevision, refreshPassport } = useAuth();
   const [loading, setLoading] = useState(true);
@@ -98,7 +102,7 @@ export default function PassportScreen() {
   }
 
   const { nextGoal } = passportData;
-  const progress = nextGoal.target > 0 ? (nextGoal.current / nextGoal.target) * 100 : 0;
+  const progress = nextGoal && nextGoal.target > 0 ? Math.min(100, (nextGoal.current / nextGoal.target) * 100) : 0;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -117,14 +121,14 @@ export default function PassportScreen() {
           </View>
         </View>
 
-        <View style={styles.section}>
+        {nextGoal && <View style={styles.section}>
           <Text style={styles.sectionTitle}>{t("Prochain Objectif")}</Text>
           <Text style={styles.goalText}>{t("Objectif :")}{" "}{translateText(nextGoal.name)}</Text>
           <View style={styles.progressBarBackground}>
             <View style={[styles.progressBarFill, { width: `${progress}%` }]} />
           </View>
           <Text style={styles.progressText}>{nextGoal.current} / {nextGoal.target}</Text>
-        </View>
+        </View>}
 
         <View style={styles.section}>
           <View style={styles.sectionHeader}>

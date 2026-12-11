@@ -80,6 +80,7 @@ test('successful local cleanup clears user state and resets navigation to requir
       multiRemove: async keys => { if (fail) throw new Error('Storage unavailable'); removed = keys; },
     },
     'jwt-decode': {}, '../api/api': {}, '../api/passport': {}, '../config': {},
+    '../api/session': { clearSession: async () => {} },
   });
   const render = () => { index = 0; return AuthProvider({ children: null }); };
   let context = render();
@@ -94,4 +95,80 @@ test('successful local cleanup clears user state and resets navigation to requir
   assert.equal(context.isLoginRequired, true);
   assert.equal(context.isLoginVisible, true);
   assert.equal(context.navigationVersion, 1);
+});
+
+function settingsHarness() {
+  const slots = [];
+  let index = 0, alertButtons, deleteCalls = 0, cleanupCalls = 0, mode = 'success';
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useState: initial => {
+      const i = index++;
+      if (!(i in slots)) slots[i] = initial;
+      return [slots[i], value => { slots[i] = value; }];
+    },
+    useRef: current => {
+      const i = index++;
+      if (!(i in slots)) slots[i] = { current };
+      return slots[i];
+    },
+    useEffect: () => {},
+  };
+  const native = Object.fromEntries(['View', 'Text', 'ScrollView', 'TouchableOpacity', 'ActivityIndicator', 'TextInput', 'KeyboardAvoidingView', 'Modal'].map(x => [x, x]));
+  Object.assign(native, { StyleSheet: { create: x => x }, Platform: { OS: 'ios' }, Keyboard: { dismiss() {} }, Alert: { alert: (_, __, buttons) => { alertButtons = buttons; } } });
+  const screen = load('src/screens/SettingsScreen.tsx', {
+    react, 'react-native': native, 'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    '@expo/vector-icons': { Ionicons: 'Ionicons' }, 'expo-application': {}, 'expo-constants': {},
+    '../components/LanguageSelector': {}, '../config': {},
+    '../context/LanguageContext': { useLanguage: () => ({ t: x => x, errorMessage: e => e.message }) },
+    '../context/AuthContext': { useAuth: () => ({ isGuest: false, finishAccountDeletion: async () => {
+      cleanupCalls++;
+      if (mode === 'storage') throw new Error('Storage unavailable');
+    } }) },
+    '../api/auth': { deleteCurrentAccount: async () => { deleteCalls++; if (mode === 'password') throw new Error('Le mot de passe est incorrect.'); } },
+  }).default;
+  const render = () => {
+    index = 0;
+    const nodes = [];
+    function visit(node) {
+      if (Array.isArray(node)) return node.forEach(visit);
+      if (!node || typeof node !== 'object') return;
+      nodes.push(node); node.children?.forEach(visit);
+    }
+    visit(screen()); return nodes;
+  };
+  const button = (nodes, text) => nodes.find(n => n.type === 'TouchableOpacity' && n.children.some(c => c?.type === 'Text' && c.children.includes(text)));
+  button(render(), 'Supprimer mon compte').props.onPress();
+  alertButtons.find(b => b.style === 'destructive').onPress();
+  return { render, button, setMode: value => { mode = value; }, counts: () => [deleteCalls, cleanupCalls] };
+}
+
+test('iOS deletion uses an inline form and errors; keyboard Done does not delete the account', async () => {
+  const h = settingsHarness();
+  let nodes = h.render();
+  assert.equal(nodes.some(n => n.type === 'Modal'), false);
+  nodes.find(n => n.type === 'TextInput').props.onSubmitEditing();
+  assert.deepEqual(h.counts(), [0, 0]);
+  await h.button(nodes, 'Supprimer définitivement le compte ?').props.onPress();
+  assert.deepEqual(h.counts(), [0, 0]);
+  assert.ok(h.render().some(n => n.props?.accessibilityRole === 'alert'));
+  h.render().find(n => n.type === 'TextInput').props.onChangeText('secret');
+  h.setMode('password');
+  await h.button(h.render(), 'Supprimer définitivement le compte ?').props.onPress();
+  assert.deepEqual(h.counts(), [1, 0]);
+  nodes = h.render();
+  assert.ok(nodes.some(n => n.children.includes('Le mot de passe est incorrect.')));
+  assert.equal(nodes.find(n => n.type === 'TextInput').props.value, '');
+});
+
+test('iOS retries cleanup after deletion without submitting a second DELETE', async () => {
+  const h = settingsHarness();
+  h.render().find(n => n.type === 'TextInput').props.onChangeText('secret');
+  h.setMode('storage');
+  await h.button(h.render(), 'Supprimer définitivement le compte ?').props.onPress();
+  assert.deepEqual(h.counts(), [1, 1]);
+  assert.equal(h.render().some(n => n.type === 'TextInput'), false);
+  h.setMode('success');
+  await h.button(h.render(), 'Réessayer').props.onPress();
+  assert.deepEqual(h.counts(), [1, 2]);
 });

@@ -8,6 +8,7 @@ export interface Place {
   ownerUsername?: string;
   imageUrl?: string;
   price?: number;
+  priceUpdatedAt?: string | null;
   verificationCount?: number;
   lastVerificationDate?: string;
   placeType?: 'BAR' | 'RESTAURANT' | 'BREWERY';
@@ -18,5 +19,6 @@ export interface PlaceRequest extends Omit<Place, 'id'> {
   id?: number;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   requesterUsername?: string;
+  requester?: { username?: string | null } | null;
   placeType?: 'BAR' | 'RESTAURANT' | 'BREWERY';
 }
